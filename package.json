@@ -1,0 +1,35 @@
+{
+  "name": "local-game-shelf",
+  "productName": "GameShelf",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A cover-first desktop launcher for local Windows game libraries",
+  "main": "src/main/index.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable --x64 --publish never"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.local-game-shelf",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' game-cover:; object-src 'none'; connect-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>游戏封面架 · GameShelf</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"></span>
+        <div><strong>GameShelf</strong><small>游戏封面架</small></div>
+      </div>
+      <div class="topbar-actions">
+        <button id="open-settings" class="button quiet" type="button">MTool 管理</button>
+        <button id="refresh-library" class="button secondary" type="button" disabled>重新扫描</button>
+        <button id="select-root" class="button primary" type="button">选择游戏库</button>
+      </div>
+    </header>
+
+    <div class="app-layout">
+      <aside class="sidebar" aria-label="筛选游戏">
+        <div class="sidebar-section">
+          <h2>库目录</h2>
+          <p id="root-path" class="root-path">尚未选择</p>
+        </div>
+        <div class="sidebar-section">
+          <h2>封面目录</h2>
+          <p id="cover-directory-path" class="root-path" hidden></p>
+          <p class="sidebar-hint" id="cover-directory-hint">导入游戏库后可按编号匹配封面。</p>
+          <div class="sidebar-actions">
+            <button id="pick-cover-directory" class="button secondary" type="button" aria-describedby="cover-directory-hint" disabled>选择封面目录</button>
+            <button id="clear-cover-directory" class="text-button" type="button" aria-label="移除封面目录关联" hidden>移除</button>
+          </div>
+        </div>
+        <div class="sidebar-section">
+          <div class="section-heading">
+            <h2>标签筛选</h2>
+            <button id="clear-tags" class="text-button" type="button" hidden>清除</button>
+          </div>
+          <p id="tag-hint" class="sidebar-hint">导入游戏后会显示可用标签。</p>
+          <div id="tags" class="filter-list" aria-label="游戏标签"></div>
+        </div>
+      </aside>
+
+      <main id="library" class="workspace" aria-busy="true">
+        <div class="library-heading">
+          <div>
+            <h1>游戏库</h1>
+            <p id="library-summary" class="library-summary">正在读取游戏库…</p>
+          </div>
+          <div class="search">
+            <span class="search-icon" aria-hidden="true"></span>
+            <label class="visually-hidden" for="search-games">搜索游戏</label>
+            <input id="search-games" type="search" placeholder="搜索名称、别名或文件夹" autocomplete="off" spellcheck="false">
+            <kbd aria-hidden="true">Ctrl K</kbd>
+          </div>
+        </div>
+        <p id="library-warning" class="dialog-status library-warning" role="status" hidden></p>
+        <div id="library-state" class="library-state" hidden>
+          <div class="empty-art" aria-hidden="true"><i></i><i></i><i></i></div>
+          <h2 id="state-title"></h2>
+          <p id="state-description"></p>
+          <button id="state-action" class="button secondary" type="button" hidden></button>
+        </div>
+        <ul id="cover-grid" class="cover-grid" aria-label="游戏列表"></ul>
+      </main>
+    </div>
+
+    <p id="status" class="status" role="status" hidden></p>
+
+    <dialog id="game-dialog" aria-labelledby="game-dialog-title">
+      <div class="dialog-shell">
+        <header class="dialog-header">
+          <h2 id="game-dialog-title">游戏详情</h2>
+          <button class="button quiet close-button" type="button" aria-label="关闭游戏详情" data-close="game-dialog">×</button>
+        </header>
+        <div class="dialog-body">
+          <div class="detail-overview">
+            <div id="detail-cover" class="detail-cover"></div>
+            <div class="detail-meta">
+              <p id="detail-engine" class="detail-engine" hidden></p>
+              <p id="detail-version" hidden></p>
+              <p id="detail-folder" class="path-value"></p>
+              <p id="detail-executable" class="path-value"></p>
+              <p id="detail-notes" class="detail-notes" hidden></p>
+            </div>
+          </div>
+          <div class="detail-actions">
+            <button id="launch-direct" class="button primary" type="button">直接启动</button>
+            <button id="launch-mtool" class="button secondary" type="button">用 MTool 启动</button>
+            <button id="open-game-folder" class="button quiet" type="button">打开文件夹</button>
+          </div>
+          <p id="launch-hint" class="field-hint" hidden></p>
+          <form id="edit-form" class="edit-form">
+            <div class="form-field">
+              <label for="edit-title">显示名称</label>
+              <input id="edit-title" type="text" maxlength="200" required>
+            </div>
+            <div class="form-field">
+              <label for="edit-aliases">别名</label>
+              <input id="edit-aliases" type="text" placeholder="用逗号分隔">
+            </div>
+            <div class="form-field">
+              <label for="edit-tags">标签</label>
+              <input id="edit-tags" type="text" aria-describedby="edit-tag-hint" placeholder="例如 RPG、剧情、探索">
+              <p id="edit-tag-hint" class="field-hint">用逗号分隔。资料齐全时选 3 至 4 个标签。</p>
+            </div>
+            <div class="form-field">
+              <label for="edit-mtool-support">MTool 支持</label>
+              <select id="edit-mtool-support">
+                <option value="unknown">未确认</option>
+                <option value="yes">支持</option>
+                <option value="no">不支持</option>
+              </select>
+            </div>
+            <div class="form-tools">
+              <div>
+                <button id="pick-cover" class="button secondary" type="button">更换此游戏封面</button>
+                <button id="clear-cover" class="button quiet" type="button">恢复自动封面</button>
+              </div>
+              <div>
+                <button id="pick-executable" class="button secondary" type="button">选择启动文件</button>
+                <button id="clear-executable" class="button quiet" type="button">恢复自动识别</button>
+              </div>
+            </div>
+            <p id="game-status" class="dialog-status" role="status" hidden></p>
+            <div class="form-footer">
+              <button class="button quiet" type="button" data-close="game-dialog">关闭</button>
+              <button id="save-game" class="button primary" type="submit">保存资料</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="mtool-dialog" aria-labelledby="mtool-dialog-title">
+      <div class="dialog-shell">
+        <header class="dialog-header">
+          <h2 id="mtool-dialog-title">MTool 管理</h2>
+          <button class="button quiet close-button" type="button" aria-label="关闭 MTool 管理" data-close="mtool-dialog">×</button>
+        </header>
+        <div class="dialog-body settings-body">
+          <section class="settings-section" aria-labelledby="mtool-installation">
+            <h3 id="mtool-installation">安装位置</h3>
+            <p id="mtool-path" class="path-value">尚未配置</p>
+            <p id="mtool-version" class="field-hint"></p>
+            <div class="detail-actions">
+              <button id="pick-mtool" class="button secondary" type="button">选择 MTool 程序</button>
+              <button id="clear-mtool" class="button quiet" type="button" hidden>移除关联</button>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="mtool-updates">
+            <h3 id="mtool-updates">版本更新</h3>
+            <p id="mtool-update-hint" class="field-hint">选择 MTool 程序后即可管理更新。</p>
+            <div class="detail-actions">
+              <button id="check-mtool-update" class="button secondary" type="button">检查更新</button>
+              <button id="apply-mtool-update" class="button primary" type="button">在 MTool 中更新</button>
+              <button id="open-mtool-release" class="button quiet" type="button" hidden>打开官方发布页</button>
+            </div>
+          </section>
+          <p id="mtool-status" class="dialog-status" role="status" hidden></p>
+        </div>
+      </div>
+    </dialog>
+  </body>
+</html>
