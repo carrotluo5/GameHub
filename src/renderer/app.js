@@ -1,6 +1,6 @@
 "use strict";
 
-const api = window.gameShelf;
+const api = window.gameHub;
 const element = (id) => document.getElementById(id);
 const libraryDialog = element("game-dialog");
 const settingsDialog = element("mtool-dialog");
@@ -12,7 +12,8 @@ const modificationButtons = [
   "pick-cover", "clear-cover", "pick-executable", "clear-executable", "save-game",
 ];
 
-let library = { root: null, coverDirectory: null, games: [], mtool: {} };
+let library = { root: null, coverDirectory: null, contentTagFile: null, games: [], mtool: {} };
+let onlyIncompleteTags = false;
 let selectedGameId = null;
 let busy = false;
 let loadingMessage = "正在读取游戏库…";
@@ -47,8 +48,8 @@ function showMessage(id, message, error = false) {
 function readableError(error) {
   const message = typeof error?.message === "string" ? error.message : String(error);
   return message
-    .replace(/^Error invoking remote method '[^']+':s*/, "")
-    .replace(/^Error:s*/, "");
+    .replace(/^Error invoking remote method '[^']+':\s*/, "")
+    .replace(/^Error:\s*/, "");
 }
 
 function currentGame() {
@@ -61,6 +62,8 @@ function refreshControls() {
   element("open-settings").disabled = busy;
   element("pick-cover-directory").disabled = busy || !library.root;
   element("clear-cover-directory").disabled = busy || !library.coverDirectory;
+  element("pick-content-tags").disabled = busy || !library.root;
+  element("clear-content-tags").disabled = busy || !library.contentTagFile;
   element("library").setAttribute("aria-busy", String(busy));
 
   const game = currentGame();
@@ -110,6 +113,7 @@ function setLibrary(result) {
   if (!result || !Array.isArray(result.games)) return;
   if (result.root !== library.root) {
     tagFilters.clear();
+    onlyIncompleteTags = false;
     search.value = "";
   }
   library = result;
@@ -127,8 +131,9 @@ function normalizeSearch(value) {
 function filterGames() {
   const queries = normalizeSearch(search.value).split(/\s+/).filter(Boolean);
   return library.games.filter((game) => {
+    if (onlyIncompleteTags && game.tags.length >= 3) return false;
     if (![...tagFilters].every((tag) => game.tags?.includes(tag))) return false;
-    const terms = [game.title, game.originalName, game.folder, ...(game.aliases || [])];
+    const terms = [game.title, game.originalName, game.folder, ...(game.aliases || []), ...(game.tags || [])];
     const haystack = normalizeSearch(terms.join(" "));
     return queries.every((query) => haystack.includes(query));
   }).sort((left, right) => collator.compare(left.title, right.title));
@@ -147,9 +152,26 @@ function renderTags() {
     secondCount - firstCount || collator.compare(first, second),
   );
   const list = element("tags");
-  const focusedTag = document.activeElement?.dataset.tag;
+  const focused = document.activeElement;
+  const focusedTag = focused?.dataset.tag;
   const fragment = document.createDocumentFragment();
   let nextFocus = null;
+  const incomplete = library.games.filter((game) => game.tags.length < 3).length;
+  if (incomplete) {
+    const review = make("button", "filter-button");
+    review.type = "button";
+    review.id = "incomplete-tags";
+    review.setAttribute("aria-pressed", String(onlyIncompleteTags));
+    review.append(make("span", "", "待补标签"), make("span", "filter-count", String(incomplete)));
+    review.addEventListener("click", () => {
+      onlyIncompleteTags = !onlyIncompleteTags;
+      renderLibrary();
+    });
+    if (focused?.id === review.id) nextFocus = review;
+    fragment.append(review);
+  } else {
+    onlyIncompleteTags = false;
+  }
   for (const [tag, count] of entries) {
     const button = make("button", "filter-button");
     button.type = "button";
@@ -166,8 +188,8 @@ function renderTags() {
   }
   list.replaceChildren(fragment);
   nextFocus?.focus({ preventScroll: true });
-  element("tag-hint").textContent = entries.length ? "可叠加多个标签。" : "添加标签后可在这里筛选。";
-  element("clear-tags").hidden = !tagFilters.size;
+  element("tag-hint").textContent = entries.length ? "选择多个标签时，游戏须同时符合。" : "添加玩法、题材等内容标签后可筛选。";
+  element("clear-tags").hidden = !tagFilters.size && !onlyIncompleteTags;
 }
 
 function renderCover(target, game, lazy = false) {
@@ -225,6 +247,7 @@ function renderCards(games) {
 function clearFilters() {
   search.value = "";
   tagFilters.clear();
+  onlyIncompleteTags = false;
   renderLibrary();
   search.focus();
 }
@@ -253,12 +276,15 @@ function renderLibrary() {
     : "导入游戏库后可按编号匹配封面。";
   element("pick-cover-directory").textContent = library.coverDirectory ? "更换目录" : "选择封面目录";
   element("clear-cover-directory").hidden = !library.coverDirectory;
+  element("pick-content-tags").textContent = library.contentTagFile ? "更换标签文件" : "导入内容标签";
+  element("pick-content-tags").title = library.contentTagFile || "";
+  element("clear-content-tags").hidden = !library.contentTagFile;
   renderTags();
 
   const games = filterGames();
   const total = library.games.length;
   const totalWithCover = library.games.filter((game) => game.coverUrl).length;
-  const filtering = Boolean(search.value.trim() || tagFilters.size);
+  const filtering = Boolean(search.value.trim() || tagFilters.size || onlyIncompleteTags);
   const count = filtering ? `${games.length} / ${total} 款游戏` : `${total} 款游戏`;
   element("library-summary").textContent =
     loadingMessage || (library.root ? `${count} · ${totalWithCover} 张封面` : "从本地目录导入游戏");
@@ -377,6 +403,16 @@ function changeCoverDirectory(clear) {
   }, { progress: clear ? "正在重新读取封面…" : "正在匹配封面…" });
 }
 
+function changeContentTags(clear) {
+  return run(async () => {
+    const previous = library.contentTagFile;
+    setLibrary(await (clear ? api.clearContentTags() : api.pickContentTags()));
+    if (library.contentTagFile !== previous) {
+      showMessage("status", clear ? "已移除批量标签文件关联。" : "已按游戏编号导入内容标签。");
+    }
+  }, { progress: "正在刷新内容标签…" });
+}
+
 function gameAction(action, message = "", refresh = true) {
   return run(async () => {
     const result = await action(selectedGameId);
@@ -401,9 +437,12 @@ function bind() {
   element("refresh-library").addEventListener("click", rescan);
   element("pick-cover-directory").addEventListener("click", () => changeCoverDirectory(false));
   element("clear-cover-directory").addEventListener("click", () => changeCoverDirectory(true));
+  element("pick-content-tags").addEventListener("click", () => changeContentTags(false));
+  element("clear-content-tags").addEventListener("click", () => changeContentTags(true));
   element("state-action").addEventListener("click", () => stateAction?.());
   element("clear-tags").addEventListener("click", () => {
     tagFilters.clear();
+    onlyIncompleteTags = false;
     renderLibrary();
     element("tags").querySelector("button")?.focus();
   });
@@ -445,12 +484,13 @@ function bind() {
       element("edit-title").focus();
       return;
     }
-    gameAction((id) => api.saveGame(id, {
+    const changes = {
       title,
-      tags,
       aliases: parseList(element("edit-aliases").value),
       mtoolSupport: element("edit-mtool-support").value,
-    }), "资料已保存。");
+    };
+    if (JSON.stringify(tags) !== JSON.stringify(currentGame()?.tags ?? [])) changes.tags = tags;
+    gameAction((id) => api.saveGame(id, changes), "资料已保存。");
   });
   for (const [id, method, message] of [
     ["pick-cover", "pickCover", "封面已保存。"],

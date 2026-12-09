@@ -1,10 +1,12 @@
 const { app, BrowserWindow, dialog, ipcMain, protocol, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { scanCatalog } = require('./catalog');
+const { normalizeContentTags, readContentTags } = require('./content-tags');
 const {
   MTOOL_RELEASE_URL, readMtoolLibrary, getMtoolInfo, launchMtool, checkMtoolUpdate, applyMtoolUpdate,
 } = require('./mtool');
@@ -16,12 +18,12 @@ const imageLimit = 24 * 1024 * 1024;
 protocol.registerSchemesAsPrivileged([
   { scheme: 'game-cover', privileges: { standard: true, secure: true } },
 ]);
-app.setName('GameShelf');
+app.setName('GameHub');
 
 let window;
 let storage;
-let state = { root: null, edits: {}, coverDirectories: {}, mtool: { executable: null } };
-let library = { root: null, games: [], mtool: state.mtool, coverDirectory: null, warnings: [] };
+let state = { root: null, edits: {}, coverDirectories: {}, contentTagFiles: {}, mtool: { executable: null } };
+let library = { root: null, games: [], mtool: state.mtool, coverDirectory: null, contentTagFile: null, warnings: [] };
 let coverPaths = new Map();
 let revision = 0;
 let pending = Promise.resolve();
@@ -38,8 +40,31 @@ async function loadState() {
     return { ...state, ...saved };
   } catch (error) {
     if (error.code === 'ENOENT') return state;
-    throw new Error('无法读取游戏库设置。请检查 GameShelf 的 library.json 文件。');
+    throw new Error('无法读取游戏库设置。请检查 GameHub 的 library.json 文件。');
   }
+}
+
+async function migrateProfile() {
+  const appData = app.getPath('appData');
+  if (path.relative(path.join(appData, 'GameHub'), storage)) return;
+  const config = path.join(storage, 'library.json');
+  if (await fs.stat(config).catch(() => null)) return;
+
+  const original = path.join(appData, 'GameShelf');
+  const originalConfig = path.join(original, 'library.json');
+  if (!(await fs.lstat(originalConfig).catch(() => null))?.isFile()) return;
+  await fs.mkdir(storage, { recursive: true });
+  const covers = path.join(original, 'covers');
+  const entries = await fs.readdir(covers, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^[0-9a-f-]{36}\.img$/.test(entry.name)) continue;
+    const destination = path.join(storage, 'covers', entry.name);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.copyFile(path.join(covers, entry.name), destination, constants.COPYFILE_EXCL)
+      .catch((error) => { if (error.code !== 'EEXIST') throw error; });
+  }
+  await fs.copyFile(originalConfig, config, constants.COPYFILE_EXCL)
+    .catch((error) => { if (error.code !== 'EEXIST') throw error; });
 }
 
 async function storeState(next) {
@@ -133,10 +158,20 @@ async function loadLibrary(next) {
     }
   }
   let games = [];
-  const coverDirectory = next.root ? next.coverDirectories[rootKey(next.root)] || null : null;
+  const key = next.root ? rootKey(next.root) : null;
+  const coverDirectory = key ? next.coverDirectories[key] || null : null;
+  const contentTagFile = key ? next.contentTagFiles[key] || null : null;
   if (next.root) {
+    let contentTags;
+    if (contentTagFile) {
+      try {
+        contentTags = await readContentTags(contentTagFile);
+      } catch {
+        warnings.push('无法读取关联的内容标签文件，请重新选择或移除关联。');
+      }
+    }
     try {
-      const scanned = await scanCatalog(next.root, records, { coverDirectory });
+      const scanned = await scanCatalog(next.root, records, { coverDirectory, contentTags });
       games = scanned.games;
       warnings.push(...(scanned.warnings || []));
     } catch (error) {
@@ -145,7 +180,7 @@ async function loadLibrary(next) {
   }
 
   const paths = new Map();
-  const edits = next.root ? next.edits[rootKey(next.root)] || {} : {};
+  const edits = key ? next.edits[key] || {} : {};
   const updatedGames = await Promise.all(games.map(async (game) => {
     const { cover, ...gameData } = game;
     const patch = edits[game.id] || {};
@@ -158,17 +193,18 @@ async function loadLibrary(next) {
       ? path.join(storage, 'covers', patch.cover)
       : cover;
     if (image && game.id) paths.set(game.id, image);
+    const editedTags = normalizeContentTags(patch.tags || []);
     return {
       ...gameData,
       title: patch.title || game.title,
       aliases: patch.aliases || game.aliases || [],
-      tags: patch.tags || game.tags || [],
+      tags: editedTags.length || patch.tags?.length === 0 ? editedTags : game.tags,
       mtoolSupport: patch.mtoolSupport || game.mtoolSupport,
       executable,
       coverUrl: image ? 'game-cover://local/' + encodeURIComponent(game.id) + '?v=' + (revision + 1) : null,
     };
   }));
-  return { library: { root: next.root, games: updatedGames, mtool, coverDirectory, warnings }, paths };
+  return { library: { root: next.root, games: updatedGames, mtool, coverDirectory, contentTagFile, warnings }, paths };
 }
 
 async function applyState(next, persist = true) {
@@ -217,6 +253,13 @@ function setCoverDirectory(directory) {
   });
 }
 
+function setContentTagFile(filename) {
+  if (!state.root) throw new Error('请先选择游戏库。');
+  return applyState({
+    ...state, contentTagFiles: { ...state.contentTagFiles, [rootKey(state.root)]: filename },
+  });
+}
+
 function validateList(values, count, length, label) {
   if (!Array.isArray(values) || values.length > count || values.some(
     (value) => typeof value !== 'string' || !value.trim() || value.trim().length > length,
@@ -259,11 +302,32 @@ const actions = {
     return setCoverDirectory(await fs.realpath(result.filePaths[0]));
   }),
   clearCoverDirectory: () => queue(() => setCoverDirectory(null)),
+  pickContentTags: () => queue(async () => {
+    if (!state.root) throw new Error('请先选择游戏库。');
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择内容标签 JSON 文件',
+      defaultPath: library.contentTagFile || state.root,
+      properties: ['openFile'],
+      filters: [{ name: '内容标签', extensions: ['json'] }],
+    });
+    if (result.canceled) return library;
+    const filename = await fs.realpath(result.filePaths[0]);
+    const tags = await readContentTags(filename);
+    if (!library.games.some((game) => tags.has(game.id.toLowerCase()))) {
+      throw new Error('文件中的游戏编号与当前游戏库不匹配，或对应的内容标签为空。');
+    }
+    return setContentTagFile(filename);
+  }),
+  clearContentTags: () => queue(() => setContentTagFile(null)),
   saveGame: (id, patch) => queue(() => {
     const title = typeof patch.title === 'string' ? patch.title.trim() : '';
     if (!title || title.length > 200) throw new Error('请输入有效的显示名称，最多 200 字。');
-    const options = { title, aliases: validateList(patch.aliases, 16, 200, '别名'),
-      tags: validateList(patch.tags, 4, 24, '标签') };
+    const options = { title, aliases: validateList(patch.aliases, 16, 200, '别名') };
+    if (Object.hasOwn(patch, 'tags')) {
+      const requested = validateList(patch.tags, 4, 24, '内容标签');
+      options.tags = normalizeContentTags(requested);
+      if (requested.length && !options.tags.length) throw new Error('请填写玩法或题材标签，例如视觉小说、解谜或奇幻。');
+    }
     if (patch.mtoolSupport !== undefined) {
       if (!['yes', 'no', 'unknown'].includes(patch.mtoolSupport)) throw new Error('MTool 支持状态无效。');
       options.mtoolSupport = patch.mtoolSupport;
@@ -342,6 +406,7 @@ const actions = {
 
 async function initialize() {
   storage = app.getPath('userData');
+  await migrateProfile();
   const saved = await loadState();
   await applyState(saved, false);
   protocol.handle('game-cover', coverResponse);
@@ -358,7 +423,7 @@ async function initialize() {
   }
   window = new BrowserWindow({
     width: 1440, height: 920, minWidth: 820, minHeight: 610,
-    backgroundColor: '#131518', autoHideMenuBar: true, title: '游戏封面架 · GameShelf',
+    backgroundColor: '#131518', autoHideMenuBar: true, title: 'GameHub',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
@@ -377,7 +442,7 @@ if (!app.requestSingleInstanceLock()) {
     window?.focus();
   });
   app.whenReady().then(initialize).catch((error) => {
-    dialog.showErrorBox('GameShelf 启动失败', error.message);
+    dialog.showErrorBox('GameHub 启动失败', error.message);
     app.exit(1);
   });
   app.on('window-all-closed', () => app.quit());

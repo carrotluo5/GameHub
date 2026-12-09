@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' game-cover:; object-src 'none'; connect-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>游戏封面架 · GameShelf</title>
+    <title>GameHub</title>
     <link rel="stylesheet" href="styles.css">
     <script src="app.js" defer></script>
   </head>
@@ -12,7 +12,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-icon" aria-hidden="true"></span>
-        <div><strong>GameShelf</strong><small>游戏封面架</small></div>
+        <div><strong>GameHub</strong><small>本地游戏库</small></div>
       </div>
       <div class="topbar-actions">
         <button id="open-settings" class="button quiet" type="button">MTool 管理</button>
@@ -38,11 +38,15 @@
         </div>
         <div class="sidebar-section">
           <div class="section-heading">
-            <h2>标签筛选</h2>
+            <h2>游戏类型</h2>
             <button id="clear-tags" class="text-button" type="button" hidden>清除</button>
           </div>
-          <p id="tag-hint" class="sidebar-hint">导入游戏后会显示可用标签。</p>
-          <div id="tags" class="filter-list" aria-label="游戏标签"></div>
+          <p id="tag-hint" class="sidebar-hint">按玩法和题材筛选。</p>
+          <div class="sidebar-actions tag-file-actions">
+            <button id="pick-content-tags" class="button secondary" type="button" disabled>导入内容标签</button>
+            <button id="clear-content-tags" class="text-button" type="button" aria-label="移除批量标签文件关联" hidden>移除</button>
+          </div>
+          <div id="tags" class="filter-list" aria-label="玩法和题材"></div>
         </div>
       </aside>
 
@@ -55,7 +59,7 @@
           <div class="search">
             <span class="search-icon" aria-hidden="true"></span>
             <label class="visually-hidden" for="search-games">搜索游戏</label>
-            <input id="search-games" type="search" placeholder="搜索名称、别名或文件夹" autocomplete="off" spellcheck="false">
+            <input id="search-games" type="search" placeholder="搜索名称、别名或标签" autocomplete="off" spellcheck="false">
             <kbd aria-hidden="true">Ctrl K</kbd>
           </div>
         </div>
@@ -105,9 +109,9 @@
               <input id="edit-aliases" type="text" placeholder="用逗号分隔">
             </div>
             <div class="form-field">
-              <label for="edit-tags">标签</label>
-              <input id="edit-tags" type="text" aria-describedby="edit-tag-hint" placeholder="例如 RPG、剧情、探索">
-              <p id="edit-tag-hint" class="field-hint">用逗号分隔。资料齐全时选 3 至 4 个标签。</p>
+              <label for="edit-tags">内容标签</label>
+              <input id="edit-tags" type="text" aria-describedby="edit-tag-hint" placeholder="例如 角色扮演、奇幻、探索">
+              <p id="edit-tag-hint" class="field-hint">填写 3 至 4 个能概括玩法或题材的标签，用逗号分隔。</p>
             </div>
             <div class="form-field">
               <label for="edit-mtool-support">MTool 支持</label>

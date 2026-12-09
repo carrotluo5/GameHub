@@ -1,20 +1,16 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { normalizeContentTags } = require('./content-tags');
 
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif']);
 const coverNames = ['cover', 'game-cover', 'folder', 'poster', 'keyart', 'key-visual', 'jacket', '封面', '主视觉', 'メインビジュアル'];
 const utilityExe = /^(?:unins.*|uninstall.*|setup.*|update(?:r)?|patch(?:er)?|config(?:uration)?|settings|options|launcherconfig|launchconfig|nw|steam(?:errorreporter|webhelper)|unitycrashhandler(?:32|64)?|crashreport(?:er|client)?|ue4prereqsetup.*|vc_redist.*|dxsetup|maintenancetool|mtool)(?:[._ -].*)?$/i;
 const rpgMakerStock = /^(?:book|castle|crossedswords|crystals|demoncastle|dragon|dungeon|evilgod|fantasy|fountain|gateway|island|plain|ships|volcano|wolf|worldmap|title\d*)$/i;
-const engineLabels = new Map(Object.entries({
-  'mv/mz': 'RPG Maker MV/MZ', unitymono: 'Unity Mono', unityil2cpp: 'Unity IL2CPP',
-  unreal: 'Unreal Engine', renpy: 'Ren’Py', rgss: 'RPG Maker XP/VX', agtk: 'Pixel Game Maker',
-  kirikiri: 'KiriKiri', wolf: 'Wolf RPG', unknown: '未知引擎',
-}));
 const gameplayTags = [
   [/视觉小说|ビジュアルノベル|\bvisual novel\b/i, '视觉小说'],
   [/策略角色扮演|\b(?:srpg|trpg)\b/i, '策略 RPG'],
-  [/角色扮演|\brpg\b/i, 'RPG'],
+  [/角色扮演|\brpg\b/i, '角色扮演'],
   [/扫雷|マインスイーパー|\bminesweeper\b/i, '扫雷'],
   [/象棋|チェス|\bchess\b/i, '棋类'],
 ];
@@ -99,8 +95,8 @@ async function readManifest(root, warnings) {
       const get = (key) => row[columns.get(key)]?.trim() ?? '';
       return {
         title: get('游戏名'), id: get('编号'), engine: get('引擎'), folder: get('新路径'),
-        mtool: get('MTool支持'), saves: Number(get('存档项数')), notes: get('备注'),
-        tags: get('标签').split(/[,，、;；|｜\r\n]+/).map((tag) => tag.trim()).filter(Boolean),
+        mtool: get('MTool支持'), notes: get('备注'),
+        tags: (get('内容标签') || get('标签')).split(/[,，、;；|｜\r\n]+/),
       };
     }).filter((entry) => entry.title && entry.folder);
   } catch (error) {
@@ -187,23 +183,6 @@ function baseTitle(title) {
 
 function possibleGameExecutables(entries) {
   return entries.filter((item) => item.isFile() && /\.exe$/i.test(item.name) && !utilityExe.test(item.name.slice(0, -4)));
-}
-
-function chooseTags({ curated, title, engine, mtoolSupport, version, hasSaves, executable }) {
-  const gameType = gameplayTags.find(([pattern]) => pattern.test(title))?.[1];
-  const engineLabel = engineLabels.get(engine.toLowerCase()) ?? (engine || '未知引擎');
-  const toolTag = { yes: '支持 MTool', no: '不支持 MTool', unknown: 'MTool 待确认' }[mtoolSupport];
-  const tags = new Map();
-  const candidates = [
-    ...curated, gameType, engineLabel, toolTag, hasSaves ? '外置存档' : null,
-    version ? '已知版本' : null, executable ? 'Windows' : '本地游戏',
-  ];
-  for (const tag of candidates.filter(Boolean)) {
-    const key = tag.normalize('NFKC').toLowerCase();
-    if (!tags.has(key)) tags.set(key, tag);
-    if (tags.size === 4) break;
-  }
-  return [...tags.values()];
 }
 
 function namedCover(folder, entries) {
@@ -310,7 +289,7 @@ function makeId(root, folder) {
   return `directory-${hash.slice(0, 24)}`;
 }
 
-async function makeGame(root, folder, entries, { records, coversById }, manifest = null) {
+async function makeGame(root, folder, entries, { records, coversById, contentTags }, manifest = null) {
   const id = manifest?.id || makeId(root, folder ?? manifest.folder);
   const mtool = folder ? await matchMTool(folder, records) : null;
   const pathName = folder ? path.basename(folder) : '';
@@ -324,7 +303,8 @@ async function makeGame(root, folder, entries, { records, coversById }, manifest
   const executable = mtool?.exe ?? (folder ? chooseExecutable(folder, entries, sourceTitle) : null);
   const originalName = mtool?.title || baseTitle(pathName).title || display.title;
   const aliases = [...new Set([sourceTitle, originalName, mtool?.titleTrs, pathName].filter((entry) => entry && entry !== display.title))];
-  const hasSaves = (manifest?.saves ?? 0) > 0 || Boolean(folder && path.dirname(folder) !== root && await directoryInside(root, path.join(path.dirname(folder), 'save')));
+  const importedTags = normalizeContentTags([...(manifest?.tags ?? []), ...(contentTags.get(id.toLowerCase()) ?? [])]);
+  const explicitGenre = gameplayTags.find(([pattern]) => pattern.test(display.title + ' ' + originalName))?.[1];
   const localCover = folder ? await coverFor(root, folder, entries, mtool, engine, [display.title, ...aliases]) : null;
   const byId = coversById.get(pathKey(id));
   const cover = localCover?.cover ?? byId ?? null;
@@ -332,7 +312,7 @@ async function makeGame(root, folder, entries, { records, coversById }, manifest
   return {
     id,
     title: display.title, originalName, aliases,
-    tags: chooseTags({ curated: manifest?.tags ?? [], title: `${display.title} ${originalName}`, engine, mtoolSupport, version, hasSaves, executable }),
+    tags: importedTags.length ? importedTags : explicitGenre ? [explicitGenre] : [],
     folder, engine, executable, cover, coverSource, mtoolSupport, available: Boolean(folder),
     version, notes: manifest?.notes || '', mtoolId: mtool?.id ?? null,
     mtoolRequiresLibrary: Boolean(mtool?.needEnglishPath || mtool?.needEnglishExe),
@@ -356,7 +336,7 @@ async function discoverFolder(top, recordIndex) {
   return sameName ?? (games.length === 1 ? games[0] : null);
 }
 
-async function scanCatalog(libraryRoot, mtoolRecords = [], { coverDirectory } = {}) {
+async function scanCatalog(libraryRoot, mtoolRecords = [], { coverDirectory, contentTags = new Map() } = {}) {
   const warnings = [];
   const root = await fs.realpath(libraryRoot).catch(() => null);
   if (!root || !(await fs.lstat(root).catch(() => null))?.isDirectory()) {
@@ -373,7 +353,7 @@ async function scanCatalog(libraryRoot, mtoolRecords = [], { coverDirectory } = 
   }
 
   const [manifest, coversById] = await Promise.all([readManifest(root, warnings), loadCoverDirectory(coverDirectory, warnings)]);
-  const indexes = { records, coversById };
+  const indexes = { records, coversById, contentTags };
   const imported = await Promise.all(manifest.map(async (entry) => {
     const folder = await locateManifestFolder(root, entry.folder);
     return makeGame(root, folder, folder ? await readDirectory(folder) : [], indexes, entry);

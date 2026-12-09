@@ -105,6 +105,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .sidebar h2 { margin: 0; font-size: 13px; }
 .sidebar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .sidebar-actions .button { min-height: 30px; padding: 4px 8px; font-size: 12px; }
+.tag-file-actions { margin-bottom: 8px; }
 .root-path {
   background: var(--background);
   border: 1px solid #2d2935;
